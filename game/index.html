@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voidcartographer — The Shattered Atlas</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#03040c}canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}#s{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}</style>
+</head><body>
+<canvas id="g" aria-label="Voidcartographer space exploration game"></canvas><p id="s" role="status" aria-live="polite"></p>
+<script>
+"use strict";
+const cv=document.getElementById('g'),ctx=cv.getContext('2d'),W=1280,H=720,PW=960;
+let DPR=1;function resize(){DPR=Math.min(2,devicePixelRatio||1);cv.width=innerWidth*DPR;cv.height=innerHeight*DPR}addEventListener('resize',resize);resize();
+// seeded rng
+let seed=(+new URLSearchParams(location.search).get('seed')||7)*2654435761>>>0;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;seed>>>=0;return seed/4294967296};
+const rr=(a,b)=>a+rnd()*(b-a),ri=(a,b)=>Math.floor(rr(a,b+1)),pick=a=>a[Math.floor(rnd()*a.length)],clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+// ---------- galaxy data ----------
+const NAMES=["Haven Prime","Vesper","Kestrel Reach","Ondine","Threnos","Pale Meridian","Cinderfall","Aurelia","Nyx Hollow","Sable Drift","Ionara","Verdant Maw","Halcyon","Rho Cassian","Umbral Deep","Tethys Gate","Ember Shoal","Last Cartographer"];
+const POS=[[120,560],[235,470],[180,330],[320,565],[360,400],[300,215],[470,520],[520,350],[455,150],[625,555],[665,405],[610,235],[745,520],[790,330],[720,130],[855,455],[875,240],[905,105]];
+const EDGES=[[0,1],[1,2],[1,3],[2,5],[3,4],[4,5],[4,6],[5,8],[6,7],[7,8],[6,9],[7,10],[8,11],[9,10],[10,11],[9,12],[10,13],[11,14],[12,13],[12,15],[13,14],[13,16],[15,16],[14,16],[16,17],[14,17]];
+const STARC=["#ffd98a","#9fd8ff","#ffb37a","#b8ffe0","#ff9db0","#d8c2ff"];
+const PTYPES=[["Ocean","#2e9be6","#7fe3ff","organics"],["Desert","#e0a458","#ffe0a3","alloys"],["Jungle","#2fbf71","#b6ff9e","organics"],["Ice","#a8d8f0","#ffffff","fuel"],["Volcanic","#e2543e","#ffb03a","alloys"],["Crystal","#9b6bff","#e3c8ff","data"],["Barren","#9a8f85","#d8cfc4","alloys"],["Gas Giant","#e6b87a","#fff0d0","fuel"]];
+const PN=["Aurel","Briska","Cendre","Dovra","Eska","Fenwick","Galene","Havoc","Ilyra","Juno Minor","Kessa","Lumen","Mirelle","Noct","Opaline","Perrin","Quill","Rhea","Sorrel","Tarn","Umbra","Vey","Wisp","Yara","Zephyr","Alder","Beryl","Corin","Dessa","Elowen"];
+let systems=[];
+function buildGalaxy(){systems=NAMES.map((name,i)=>{const np=ri(2,4),planets=[];
+  for(let j=0;j<np;j++){const t=pick(PTYPES);planets.push({name:pick(PN)+" "+["I","II","III","IV"][j],type:t[0],c1:t[1],c2:t[2],res:t[3],orbit:118+j*80+rr(-10,10),ang:rr(0,6.28),spd:rr(.015,.045)*(rnd()<.5?1:-1),r:rr(20,34),ring:rnd()<.28,scanned:false,harvested:false,shard:false,seed:rnd()*100})}
+  return{name,x:POS[i][0],y:POS[i][1],star:pick(STARC),starR:rr(17,26),planets,visited:i===0,station:[0,5,9,14].includes(i),hazard:i>10?.5:i>5?.3:.12}});
+  [4,7,10,13,17].forEach(si=>{const p=systems[si].planets[systems[si].planets.length-1];p.shard=true;p.type="Relic World";p.c1="#7a4bff";p.c2="#ffe27a";p.ring=true});
+}
+// ---------- state ----------
+let G;
+function reset(){buildGalaxy();G={mode:"title",view:"system",sys:0,sel:1,time:0,sol:1,fuel:100,maxFuel:100,hull:100,credits:40,data:0,alloys:6,organics:0,shards:0,scanner:1,engine:1,scanT:0,scanning:null,laserCd:0,jumpT:0,jumpTo:-1,event:null,docked:false,over:false,won:false,msg:"",msgT:0,rescueUsed:{},log:[],particles:[],floaters:[],shake:0,
+ ship:{x:300,y:520,vx:0,vy:0,ang:-.6},asteroids:[],buttons:[]};
+ log("Expedition launched from Haven Prime.","#9fd8ff");log("Atlas signal triangulated: 5 shards.","#ffe27a");log("Chart 12 systems. Return before Sol 60.","#b8ffe0");spawnAsteroids();}
+function log(t,c){G.log.unshift({t,c:c||"#cfe6ff",sol:G?G.sol:1});if(G.log.length>30)G.log.pop()}
+function say(t){G.msg=t;G.msgT=3.4;document.getElementById('s').textContent=t}
+function spawnAsteroids(){G.asteroids=[];const n=ri(5,9);for(let i=0;i<n;i++)G.asteroids.push({x:rr(60,900),y:rr(110,650),vx:rr(-14,14),vy:rr(-10,10),r:rr(9,22),rot:rr(0,6),vr:rr(-.6,.6),seed:rnd()*10})}
+const charted=()=>systems.filter(s=>s.visited).length;
+const score=()=>{let pts=charted()*120+G.shards*600;for(const s of systems)for(const p of s.planets)pts+=(p.scanned?35:0)+(p.harvested?25:0);
+ return Math.max(0,pts+G.data*4+G.alloys*6+G.organics*5+G.credits+Math.round(G.hull)+Math.max(0,60-G.sol)*8)};
+function planetPos(p){return{x:480+Math.cos(p.ang)*p.orbit,y:398+Math.sin(p.ang)*p.orbit*.78}}
+function stationPos(){const t=G.time*.05;return{x:480+Math.cos(t)*185,y:398+Math.sin(t)*144}}
+function nearPlanet(){let best=null,bd=1e9;for(const p of systems[G.sys].planets){const d=dist(G.ship,planetPos(p))-p.r;if(d<bd){bd=d;best=p}}return bd<78?best:null}
+function jumpCost(a,b){return Math.max(6,Math.round(Math.hypot(systems[a].x-systems[b].x,systems[a].y-systems[b].y)/16*(1-(G.engine-1)*.14)))}
+function adjacent(a,b){return EDGES.some(e=>(e[0]===a&&e[1]===b)||(e[0]===b&&e[1]===a))}
+// ---------- actions ----------
+function tryJump(){if(G.view!=="chart"||G.jumpT>0)return;const to=G.sel;if(to===G.sys)return say("Already in "+systems[to].name+".");
+ if(!adjacent(G.sys,to))return say("No lane from "+systems[G.sys].name+" to "+systems[to].name+" — hop via a neighbour.");
+ const c=jumpCost(G.sys,to);if(G.fuel<c)return say("Not enough fuel: jump needs "+c+", tank holds "+Math.floor(G.fuel)+". Harvest ice/gas or dock.");
+ G.fuel-=c;G.jumpTo=to;G.jumpT=1.25;beep(180,.35,"sawtooth",.05);say("Jumping to "+systems[to].name+"…");}
+function arrive(){G.sys=G.jumpTo;G.jumpTo=-1;G.view="system";G.docked=false;G.sol+=ri(1,3);const s=systems[G.sys];const first=!s.visited;s.visited=true;
+ G.ship={x:170,y:560,vx:55,vy:-30,ang:-.5};spawnAsteroids();
+ log((first?"Charted ":"Entered ")+s.name+(s.station?" — station in orbit":"")+".",first?"#b8ffe0":"#cfe6ff");
+ if(s.planets.some(p=>p.shard&&!p.harvested))log("Atlas shard signal strong in "+s.name+"!","#ffe27a");
+ say(s.name+(first?" charted ("+charted()+"/12).":""));checkEnd();
+ if(!G.over&&rnd()<.34+G.sys*.008)openEvent();}
+function doScan(dt){const p=nearPlanet();if(!p){G.scanning=null;G.scanT=0;return}
+ if(p.scanned){say(p.name+" already scanned — press F to land / harvest.");return}
+ G.scanning=p;G.scanT+=dt*(0.65+G.scanner*.35);
+ if(G.scanT>=1.6){p.scanned=true;G.scanT=0;G.scanning=null;const d=ri(6,14)+G.scanner*3;G.data+=d;
+  log("Scanned "+p.name+" ("+p.type+"): +"+d+" data"+(p.shard?", SHARD LOCATED":"")+".",p.shard?"#ffe27a":"#9fd8ff");
+  burst(planetPos(p).x,planetPos(p).y,p.c2,26);beep(880,.18,"sine",.06);say(p.name+" scanned. +"+d+" data. Press F to land.");}}
+function doLand(){const p=nearPlanet();if(!p)return say("Fly close to a planet, then scan (E) and land (F).");
+ if(!p.scanned)return say("Scan "+p.name+" first (hold E nearby).");
+ if(p.harvested)return say(p.name+" is picked clean.");
+ p.harvested=true;G.sol+=1;const pos=planetPos(p);burst(pos.x,pos.y,"#ffffff",34);beep(520,.25,"triangle",.07);
+ if(p.shard){G.shards++;log("ATLAS SHARD "+G.shards+"/5 recovered on "+p.name+"!","#ffe27a");say("Atlas Shard "+G.shards+" of 5 recovered!");}
+ else{const amt=ri(10,22);if(p.res==="fuel"){G.fuel=clamp(G.fuel+amt+14,0,G.maxFuel);log("Landed on "+p.name+": refined +"+(amt+14)+" fuel.","#b8ffe0");say("+"+(amt+14)+" fuel from "+p.name+".")}
+  else if(p.res==="alloys"){G.alloys+=amt;log("Mined "+p.name+": +"+amt+" alloys.","#ffd98a");say("+"+amt+" alloys mined.")}
+  else if(p.res==="organics"){G.organics+=amt;G.credits+=amt;log("Harvested "+p.name+": +"+amt+" organics, sold +"+amt+" cr.","#b8ffe0");say("+"+amt+" organics (+"+amt+" credits).")}
+  else{G.data+=amt;log("Decoded ruins on "+p.name+": +"+amt+" data.","#e3c8ff");say("+"+amt+" data decoded.")}}
+ checkEnd();}
+function doLaser(){if(G.laserCd>0||G.view!=="system")return;G.laserCd=.35;beep(1200,.08,"square",.03);
+ let best=null,bd=190;for(const a of G.asteroids){const d=dist(G.ship,a);if(d<bd){bd=d;best=a}}
+ G.laser={x2:best?best.x:G.ship.x+Math.cos(G.ship.ang)*170,y2:best?best.y:G.ship.y+Math.sin(G.ship.ang)*170,t:.14};
+ if(best){G.asteroids.splice(G.asteroids.indexOf(best),1);const n=ri(2,6);G.alloys+=n;burst(best.x,best.y,"#ffb37a",20);floater(best.x,best.y,"+"+n+" alloys","#ffd98a");log("Asteroid cracked: +"+n+" alloys.","#ffd98a")}}
+function dockAction(n){if(!G.docked)return;
+ if(n===1){if(G.credits<10)return say("Fuel costs 10 credits.");G.credits-=10;G.fuel=clamp(G.fuel+45,0,G.maxFuel);log("Docked: +45 fuel (−10 cr).")}
+ if(n===2){if(G.credits<12)return say("Repairs cost 12 credits.");G.credits-=12;G.hull=clamp(G.hull+45,0,100);log("Docked: hull repaired +45 (−12 cr).")}
+ if(n===3){if(G.data<25||G.credits<20)return say("Scanner Mk"+(G.scanner+1)+" needs 25 data + 20 cr.");G.data-=25;G.credits-=20;G.scanner++;log("Scanner upgraded to Mk"+G.scanner+".","#9fd8ff")}
+ if(n===4){if(G.alloys<25||G.credits<20)return say("Engine Mk"+(G.engine+1)+" needs 25 alloys + 20 cr.");G.alloys-=25;G.credits-=20;G.engine++;G.maxFuel+=25;log("Engine Mk"+G.engine+": cheaper jumps, bigger tank.","#9fd8ff")}
+ if(n===5){if(G.data<1)return say("No data to sell.");const v=G.data*3;G.credits+=v;log("Sold survey data: +"+v+" cr.","#b8ffe0");G.data=0}
+ beep(660,.15,"sine",.05);say("Station services updated. Esc to undock.");}
+const EVENTS=[
+ {t:"DERELICT FREIGHTER",b:"A silent hauler tumbles nearby, cargo pods still sealed. Its beacon repeats one word: CARTOGRAPHER.",a:"[1] Board it (risk hull)",b:"[2] Salvage from outside (safe, less)",fa:()=>{if(rnd()<.65){G.alloys+=18;G.data+=12;return"Inside: 18 alloys and a star-chart cache (+12 data)."}G.hull-=14;return"A trap of torn bulkheads. Hull −14, but you grab 8 alloys."},fb:()=>{G.alloys+=7;return"You strip the pods: +7 alloys."}},
+ {t:"DISTRESS BEACON",b:"A colony skiff is venting air. They offer their survey archive for 15 fuel.",a:"[1] Give 15 fuel",b:"[2] Fly on",fa:()=>{if(G.fuel<15)return"You don't have 15 fuel to spare. They wave you off.";G.fuel-=15;G.data+=30;G.credits+=25;return"They hand over the archive: +30 data, +25 cr gratitude."},fb:()=>{return"The beacon fades behind you. The log keeps the silence."}},
+ {t:"SOLAR FLARE",b:"The star coughs. A wall of charged particles is coming straight at your orbit.",a:"[1] Ride it (charge cells)",b:"[2] Shelter behind a planet",fa:()=>{if(rnd()<.6){G.fuel=clamp(G.fuel+26,0,G.maxFuel);return"Cells drink the storm: +26 fuel."}G.hull-=16;return"It hits harder than forecast. Hull −16."},fb:()=>{G.sol+=1;return"You wait it out in shadow. +1 sol, hull intact."}},
+ {t:"PALE MERIDIAN TRADERS",b:"A lantern-lit barge hails you: 'Charts for charts, cartographer?' They want 12 data.",a:"[1] Trade 12 data",b:"[2] Decline",fa:()=>{if(G.data<12)return"You lack 12 data; they shrug and drift away.";G.data-=12;G.fuel=clamp(G.fuel+30,0,G.maxFuel);G.credits+=18;return"Fair trade: +30 fuel, +18 cr."},fb:()=>{return"'Another sol, then.' The lanterns dim."}},
+ {t:"ANOMALY BLOOM",b:"Space folds like wet paper. Instruments sing in a key that isn't on any chart.",a:"[1] Fly through it",b:"[2] Scan from a distance",fa:()=>{G.data+=22;if(rnd()<.4){G.hull-=10;return"Through — and changed. +22 data, hull −10."}return"You emerge exactly where you aimed. +22 data."},fb:()=>{G.data+=9;return"Distant readings: +9 data."}}];
+function openEvent(){G.event=pick(EVENTS)}
+function resolveEvent(n){const e=G.event;if(!e)return;const out=n===1?e.fa():e.fb();G.event=null;log(e.t+": "+out,"#e3c8ff");say(out);checkEnd()}
+function checkEnd(){if(G.over)return;
+ if(G.hull<=0){G.over=true;G.won=false;log("Hull integrity lost. The Atlas keeps its secrets.","#ff9db0");return}
+ if(G.sol>60){G.over=true;G.won=false;log("Sol 60 passed. Haven recalls the expedition.","#ff9db0");return}
+ if(G.sys===0&&G.shards>=5&&charted()>=12){G.over=true;G.won=true;log("The Shattered Atlas is whole again.","#ffe27a")}}
+function burst(x,y,c,n){for(let i=0;i<n;i++){const a=rr(0,6.28),s=rr(20,150);G.particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rr(.4,1.1),c,r:rr(1,3)})}}
+function floater(x,y,t,c){G.floaters.push({x,y,t,c,life:1.6})}
+// audio
+let AC=null;function beep(f,d,type,v){try{AC=AC||new(window.AudioContext||webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+// ---------- input ----------
+const keys={};let pointer=null;
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;
+ if([" ","arrowup","arrowdown","arrowleft","arrowright","tab"].includes(k))e.preventDefault();
+ if(G.mode==="title"&&(k==="enter"||k===" ")){G.mode="play";say("Fly with WASD. E scans, F lands, M opens the star chart.");return}
+ if(G.over&&(k==="r"||k==="enter")){reset();G.mode="play";return}
+ if(G.event){if(k==="1")resolveEvent(1);if(k==="2")resolveEvent(2);return}
+ if(G.docked){if(["1","2","3","4","5"].includes(k))dockAction(+k);if(k==="escape"||k==="b")G.docked=false;return}
+ if(k==="m"||k==="tab"){G.view=G.view==="chart"?"system":"chart";say(G.view==="chart"?"Star chart: click a neighbouring system, Enter to jump.":"System view: WASD thrust, E scan, F land.")}
+ if(k==="enter"&&G.view==="chart")tryJump();
+ if(k==="f")doLand(); if(k===" ")doLaser();
+ if(k==="b"){const s=systems[G.sys];if(s.station&&dist(G.ship,stationPos())<95){G.docked=true;say("Docked. 1 fuel · 2 repair · 3 scanner · 4 engine · 5 sell data · Esc leave.")}else say(s.station?"Fly to the station ring, then press B.":"No station in "+s.name+".")}
+ if(k==="r"&&G.view==="system"){if(G.rescueUsed[G.sys])say("Distress rescue already used here.");else{G.rescueUsed[G.sys]=1;G.fuel=clamp(G.fuel+28,0,G.maxFuel);G.sol+=3;log("Distress rescue: +28 fuel, +3 sols.","#ffb37a");say("Rescue tanker rendezvous: +28 fuel (+3 sols).");checkEnd()}}
+});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function toGame(e){const r=cv.getBoundingClientRect(),sc=Math.min(r.width/W,r.height/H);return{x:(e.clientX-r.left-(r.width-W*sc)/2)/sc,y:(e.clientY-r.top-(r.height-H*sc)/2)/sc}}
+cv.addEventListener('pointerdown',e=>{const p=toGame(e);pointer=p;
+ if(G.mode==="title"){G.mode="play";say("Fly with WASD or drag. E scans, F lands, M opens the star chart.");return}
+ if(G.over){reset();G.mode="play";return}
+ if(G.event){resolveEvent(p.x<PW/2?1:2);return}
+ for(const b of G.buttons)if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){b.fn();return}
+ if(G.view==="chart"){let best=-1,bd=46;systems.forEach((s,i)=>{const d=Math.hypot(p.x-s.x,p.y-s.y);if(d<bd){bd=d;best=i}});
+   if(best>=0){if(best===G.sel&&best!==G.sys)tryJump();else{G.sel=best;beep(740,.07,"sine",.03)}}}});
+cv.addEventListener('pointermove',e=>{if(pointer)pointer=toGame(e)});
+addEventListener('pointerup',()=>pointer=null);
+// ---------- update ----------
+function update(dt){G.time+=dt;if(G.msgT>0)G.msgT-=dt;G.laserCd=Math.max(0,G.laserCd-dt);if(G.laser){G.laser.t-=dt;if(G.laser.t<=0)G.laser=null}
+ for(const s of systems)for(const p of s.planets)p.ang+=p.spd*dt;
+ G.particles=G.particles.filter(p=>(p.life-=dt)>0);for(const p of G.particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.98;p.vy*=.98}
+ G.floaters=G.floaters.filter(f=>(f.life-=dt)>0);for(const f of G.floaters)f.y-=26*dt;
+ if(G.mode!=="play"||G.over||G.event||G.docked)return;
+ if(G.jumpT>0){G.jumpT-=dt;if(rnd()<.8)G.particles.push({x:rr(0,PW),y:rr(70,H),vx:rr(-700,-350),vy:0,life:.35,c:"#bfe3ff",r:1.6});
+   if(G.jumpT<=0)arrive();return}
+ if(G.view==="system"){const sh=G.ship;let ax=0,ay=0;const TH=300;
+  if(keys.w||keys.arrowup)ay-=TH;if(keys.s||keys.arrowdown)ay+=TH;if(keys.a||keys.arrowleft)ax-=TH;if(keys.d||keys.arrowright)ax+=TH;
+  if(pointer&&pointer.x<PW&&pointer.y>70){const dx=pointer.x-sh.x,dy=pointer.y-sh.y,d=Math.hypot(dx,dy);if(d>26){ax+=dx/d*TH;ay+=dy/d*TH}}
+  if(ax||ay){sh.ang=Math.atan2(ay,ax);G.fuel=Math.max(0,G.fuel-dt*.55);
+   G.particles.push({x:sh.x-Math.cos(sh.ang)*16,y:sh.y-Math.sin(sh.ang)*16,vx:-Math.cos(sh.ang)*rr(60,120)+rr(-18,18),vy:-Math.sin(sh.ang)*rr(60,120)+rr(-18,18),life:rr(.25,.6),c:pick(["#7fe3ff","#ffb03a","#ffffff"]),r:rr(1.4,3)})}
+  sh.vx=(sh.vx+ax*dt)*Math.pow(.35,dt);sh.vy=(sh.vy+ay*dt)*Math.pow(.35,dt);
+  sh.x=clamp(sh.x+sh.vx*dt,26,PW-26);sh.y=clamp(sh.y+sh.vy*dt,86,H-64);
+  if(keys.e)doScan(dt);else{G.scanning=null;G.scanT=Math.max(0,G.scanT-dt*2)}
+  for(const a of G.asteroids){a.x+=a.vx*dt;a.y+=a.vy*dt;a.rot+=a.vr*dt;
+   if(a.x<20||a.x>PW-20)a.vx*=-1;if(a.y<90||a.y>H-70)a.vy*=-1;
+   if(dist(sh,a)<a.r+13){G.hull-=7;G.shake=.35;a.vx*=-1.4;a.vy*=-1.4;sh.vx*=-.5;sh.vy*=-.5;burst(sh.x,sh.y,"#ff9db0",16);log("Asteroid impact! Hull −7. Space = mining laser.","#ff9db0");beep(120,.25,"sawtooth",.07);checkEnd()}}}
+ G.shake=Math.max(0,G.shake-dt);
+}
+// ---------- drawing ----------
+const neb=[];for(let i=0;i<26;i++)neb.push({x:rnd()*PW,y:rnd()*H,r:rr(120,340),c:pick(["58,32,140","16,80,140","140,32,90","10,110,110","90,50,180"]),a:rr(.10,.24)});
+const stars=[];for(let i=0;i<340;i++)stars.push({x:rnd()*PW,y:rnd()*H,z:rr(.15,1),r:rr(.6,2),tw:rr(0,6)});
+function bg(){const g=ctx.createRadialGradient(430,330,60,480,380,760);g.addColorStop(0,"#101636");g.addColorStop(.55,"#070a22");g.addColorStop(1,"#02030a");ctx.fillStyle=g;ctx.fillRect(0,0,PW,H);
+ ctx.globalCompositeOperation="lighter";
+ for(const n of neb){const ox=(G.ship.x-480)*.03,oy=(G.ship.y-398)*.03;const rg=ctx.createRadialGradient(n.x-ox,n.y-oy,0,n.x-ox,n.y-oy,n.r);rg.addColorStop(0,`rgba(${n.c},${n.a})`);rg.addColorStop(1,"rgba(0,0,0,0)");ctx.fillStyle=rg;ctx.beginPath();ctx.arc(n.x-ox,n.y-oy,n.r,0,7);ctx.fill()}
+ ctx.globalCompositeOperation="source-over";
+ for(const s of stars){const x=((s.x-(G.ship.x-480)*.06*s.z)%PW+PW)%PW,y=((s.y-(G.ship.y-398)*.06*s.z)%H+H)%H;ctx.globalAlpha=.45+.55*Math.abs(Math.sin(G.time*1.4+s.tw));ctx.fillStyle=s.z>.8?"#ffffff":"#bcd6ff";ctx.beginPath();ctx.arc(x,y,s.r,0,7);ctx.fill()}
+ ctx.globalAlpha=1;
+ ctx.strokeStyle="rgba(120,170,255,.07)";ctx.lineWidth=1;for(let x=80;x<PW;x+=80){ctx.beginPath();ctx.moveTo(x,58);ctx.lineTo(x,H);ctx.stroke()}for(let y=118;y<H;y+=80){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(PW,y);ctx.stroke()}}
+function txt(t,x,y,size,c,align,bold){ctx.font=(bold?"700 ":"")+size+"px 'Segoe UI',system-ui,sans-serif";ctx.fillStyle=c||"#eaf4ff";ctx.textAlign=align||"left";ctx.textBaseline="middle";ctx.fillText(t,x,y)}
+function panel(x,y,w,h,fill){ctx.fillStyle=fill||"rgba(8,14,34,.82)";ctx.strokeStyle="rgba(127,227,255,.35)";ctx.lineWidth=1;ctx.beginPath();ctx.roundRect(x,y,w,h,10);ctx.fill();ctx.stroke()}
+function drawPlanet(p,pos,big){const r=p.r*(big||1);
+ if(p.ring){ctx.save();ctx.translate(pos.x,pos.y);ctx.rotate(-.32);ctx.strokeStyle=p.shard?"rgba(255,226,122,.85)":"rgba(220,220,255,.5)";ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(0,0,r*1.75,r*.48,0,0,7);ctx.stroke();ctx.restore()}
+ const g=ctx.createRadialGradient(pos.x-r*.45,pos.y-r*.5,r*.1,pos.x,pos.y,r*1.15);g.addColorStop(0,p.c2);g.addColorStop(.55,p.c1);g.addColorStop(1,"#05060f");
+ ctx.shadowColor=p.c1;ctx.shadowBlur=22;ctx.fillStyle=g;ctx.beginPath();ctx.arc(pos.x,pos.y,r,0,7);ctx.fill();ctx.shadowBlur=0;
+ ctx.save();ctx.beginPath();ctx.arc(pos.x,pos.y,r,0,7);ctx.clip();
+ for(let i=0;i<5;i++){ctx.fillStyle=`rgba(255,255,255,${.05+.04*Math.sin(p.seed+i)})`;ctx.beginPath();ctx.ellipse(pos.x+Math.sin(p.seed*3+i*2.1)*r*.55,pos.y+(i-2)*r*.34,r*.75,r*.16,Math.sin(p.seed+i)*.4,0,7);ctx.fill()}
+ const sh=ctx.createLinearGradient(pos.x-r,pos.y,pos.x+r,pos.y);sh.addColorStop(.45,"rgba(0,0,0,0)");sh.addColorStop(1,"rgba(0,0,10,.62)");ctx.fillStyle=sh;ctx.fillRect(pos.x-r,pos.y-r,r*2,r*2);ctx.restore();
+ if(p.shard&&!p.harvested){const pu=1+.18*Math.sin(G.time*4);ctx.strokeStyle="rgba(255,226,122,.9)";ctx.lineWidth=2;ctx.setLineDash([6,7]);ctx.beginPath();ctx.arc(pos.x,pos.y,r*1.45*pu,0,7);ctx.stroke();ctx.setLineDash([]);
+  txt("◆ ATLAS SHARD",pos.x,pos.y-r-30,12,"#ffe27a","center",true)}
+ txt(p.name,pos.x,pos.y+r+15,12,p.scanned?"#eaf4ff":"rgba(220,235,255,.75)","center",p.scanned);
+ txt(p.scanned?p.type+(p.harvested?" · harvested":" · F land"):"unscanned · E scan",pos.x,pos.y+r+30,10.5,"rgba(180,210,240,.8)","center");}
+function drawShip(x,y,ang,scale){ctx.save();ctx.translate(x,y);ctx.rotate(ang);ctx.scale(scale||1,scale||1);
+ ctx.shadowColor="#7fe3ff";ctx.shadowBlur=16;
+ const g=ctx.createLinearGradient(-16,0,22,0);g.addColorStop(0,"#5b7fa6");g.addColorStop(.6,"#dfeeff");g.addColorStop(1,"#ffffff");
+ ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(24,0);ctx.lineTo(4,-7);ctx.lineTo(-10,-19);ctx.lineTo(-15,-6);ctx.lineTo(-19,0);ctx.lineTo(-15,6);ctx.lineTo(-10,19);ctx.lineTo(4,7);ctx.closePath();ctx.fill();
+ ctx.shadowBlur=0;ctx.fillStyle="#ff9d4d";ctx.beginPath();ctx.moveTo(-8,-14);ctx.lineTo(-17,-20);ctx.lineTo(-14,-5);ctx.closePath();ctx.fill();
+ ctx.beginPath();ctx.moveTo(-8,14);ctx.lineTo(-17,20);ctx.lineTo(-14,5);ctx.closePath();ctx.fill();
+ ctx.fillStyle="#123a5e";ctx.beginPath();ctx.ellipse(9,0,8,4.4,0,0,7);ctx.fill();ctx.fillStyle="#bffbff";ctx.beginPath();ctx.ellipse(11,-1,4.5,2.2,0,0,7);ctx.fill();
+ ctx.fillStyle="#ffe27a";ctx.beginPath();ctx.arc(-13,-15,2.2,0,7);ctx.arc(-13,15,2.2,0,7);ctx.fill();ctx.restore()}
+function drawSystem(){bg();const s=systems[G.sys],cx=480,cy=398;
+ // star glow + orbits
+ const sg=ctx.createRadialGradient(cx,cy,0,cx,cy,s.starR*7);sg.addColorStop(0,s.star);sg.addColorStop(.18,s.star+"55");sg.addColorStop(1,"rgba(0,0,0,0)");ctx.fillStyle=sg;ctx.beginPath();ctx.arc(cx,cy,s.starR*7,0,7);ctx.fill();
+ for(const p of s.planets){ctx.strokeStyle=p.shard?"rgba(255,226,122,.35)":"rgba(140,190,255,.18)";ctx.setLineDash([3,7]);ctx.beginPath();ctx.ellipse(cx,cy,p.orbit,p.orbit*.78,0,0,7);ctx.stroke();ctx.setLineDash([])}
+ ctx.shadowColor=s.star;ctx.shadowBlur=42;const cg=ctx.createRadialGradient(cx-6,cy-7,2,cx,cy,s.starR);cg.addColorStop(0,"#ffffff");cg.addColorStop(.5,s.star);cg.addColorStop(1,"#ff8a3d");ctx.fillStyle=cg;ctx.beginPath();ctx.arc(cx,cy,s.starR,0,7);ctx.fill();ctx.shadowBlur=0;
+ txt(s.name.toUpperCase(),cx,cy+s.starR+20,13,"#ffffff","center",true);
+ if(s.station){const sp=stationPos();ctx.save();ctx.translate(sp.x,sp.y);ctx.strokeStyle="#7fe3ff";ctx.lineWidth=3;ctx.shadowColor="#7fe3ff";ctx.shadowBlur=14;ctx.beginPath();ctx.arc(0,0,21,0,7);ctx.stroke();ctx.shadowBlur=0;
+  ctx.fillStyle="#dfeeff";ctx.fillRect(-4,-30,8,60);ctx.fillStyle="#ffb03a";for(let i=-2;i<3;i++)ctx.fillRect(-13,i*11-2,26,4);ctx.restore();
+  txt("STATION · B dock",sp.x,sp.y+42,11,"#7fe3ff","center",true)}
+ for(const a of G.asteroids){ctx.save();ctx.translate(a.x,a.y);ctx.rotate(a.rot);ctx.fillStyle="#6e6259";ctx.strokeStyle="#a8988a";ctx.beginPath();
+  for(let i=0;i<8;i++){const an=i/8*6.28,rad=a.r*(0.72+0.35*Math.abs(Math.sin(a.seed+i*1.7)));i?ctx.lineTo(Math.cos(an)*rad,Math.sin(an)*rad):ctx.moveTo(Math.cos(an)*rad,Math.sin(an)*rad)}
+  ctx.closePath();ctx.fill();ctx.stroke();ctx.restore()}
+ const sorted=[...s.planets].sort((a,b)=>planetPos(a).y-planetPos(b).y);
+ for(const p of sorted)drawPlanet(p,planetPos(p));
+ const np=nearPlanet();
+ if(np){const pp=planetPos(np);ctx.strokeStyle="rgba(127,227,255,.85)";ctx.lineWidth=2;ctx.beginPath();ctx.arc(pp.x,pp.y,np.r+13+3*Math.sin(G.time*5),0,7);ctx.stroke();
+  if(G.scanning===np){ctx.strokeStyle="#ffe27a";ctx.lineWidth=5;ctx.beginPath();ctx.arc(pp.x,pp.y,np.r+24,-1.57,-1.57+6.28*clamp(G.scanT/1.6,0,1));ctx.stroke();txt("SCANNING "+np.name+"…",pp.x,pp.y-np.r-48,13,"#ffe27a","center",true)}}
+ if(G.laser){ctx.strokeStyle="#ff5d7a";ctx.lineWidth=3;ctx.shadowColor="#ff5d7a";ctx.shadowBlur=12;ctx.beginPath();ctx.moveTo(G.ship.x,G.ship.y);ctx.lineTo(G.laser.x2,G.laser.y2);ctx.stroke();ctx.shadowBlur=0}
+ drawShip(G.ship.x,G.ship.y,G.ship.ang,1.15);txt("SS CARTOGRAPHER",G.ship.x,G.ship.y+34,10,"rgba(220,240,255,.85)","center",true);
+ txt("SYSTEM VIEW — "+s.name+(s.station?" · station in orbit":""),22,78,13,"#9fd8ff","left",true);}
+function drawChart(){bg();txt("GALAXY CHART — click a neighbouring system, Enter / click again to jump",22,78,14,"#9fd8ff","left",true);
+ for(const e of EDGES){const a=systems[e[0]],b=systems[e[1]],live=e.includes(G.sys);
+  ctx.strokeStyle=live?"rgba(127,227,255,.75)":"rgba(120,160,220,.22)";ctx.lineWidth=live?2.4:1.2;ctx.setLineDash(live?[8,6]:[2,6]);ctx.lineDashOffset=-G.time*22;
+  ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([])}
+ systems.forEach((s,i)=>{const sel=i===G.sel,cur=i===G.sys,adj=adjacent(G.sys,i);
+  const g=ctx.createRadialGradient(s.x,s.y,0,s.x,s.y,44);g.addColorStop(0,s.visited?s.star+"aa":"rgba(120,140,180,.35)");g.addColorStop(1,"rgba(0,0,0,0)");ctx.fillStyle=g;ctx.beginPath();ctx.arc(s.x,s.y,44,0,7);ctx.fill();
+  if(sel){ctx.strokeStyle="#ffe27a";ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(s.x,s.y,27+3*Math.sin(G.time*5),0,7);ctx.stroke()}
+  ctx.shadowColor=s.star;ctx.shadowBlur=s.visited?20:6;ctx.fillStyle=s.visited?s.star:"#5a6b8c";ctx.beginPath();ctx.arc(s.x,s.y,cur?13:9,0,7);ctx.fill();ctx.shadowBlur=0;
+  // mini planets
+  s.planets.forEach((p,j)=>{const a=G.time*.25+j*2.1;ctx.fillStyle=p.c1;ctx.beginPath();ctx.arc(s.x+Math.cos(a)*19,s.y+Math.sin(a)*13,3.2,0,7);ctx.fill()});
+  if(s.planets.some(p=>p.shard&&!p.harvested)){txt("◆",s.x+17,s.y-17,15,"#ffe27a","center",true)}
+  if(s.station)txt("⬢",s.x-18,s.y-17,12,"#7fe3ff","center",true);
+  txt(s.visited?s.name:"??? "+s.name,s.x,s.y+34,12,cur?"#ffffff":adj?"#cfe6ff":"rgba(170,195,230,.65)","center",cur||sel);
+  if(adj)txt(jumpCost(G.sys,i)+" fuel",s.x,s.y+49,10.5,G.fuel>=jumpCost(G.sys,i)?"#b8ffe0":"#ff9db0","center")});
+ const cur=systems[G.sys];drawShip(cur.x,cur.y-38,-.5,.9);txt("YOU ARE HERE",cur.x,cur.y-62,10,"#ffffff","center",true);
+ const s=systems[G.sel];panel(22,96,430,52);txt("Selected: "+s.name+(adjacent(G.sys,G.sel)?" — jump "+jumpCost(G.sys,G.sel)+" fuel":" — no direct lane"),38,114,14,"#ffffff","left",true);
+ txt(s.visited?s.planets.map(p=>p.name+" ("+p.type+")").join(" · "):"Uncharted. Jump in to survey its worlds.",38,136,11.5,"#bcd6ff");}
+function bar(x,y,w,label,val,max,c){txt(label,x,y,11,"#9fc6ee","left",true);ctx.fillStyle="rgba(255,255,255,.13)";ctx.beginPath();ctx.roundRect(x+52,y-6,w,12,6);ctx.fill();
+ ctx.fillStyle=c;ctx.beginPath();ctx.roundRect(x+52,y-6,w*clamp(val/max,0,1),12,6);ctx.fill();txt(Math.floor(val)+"/"+max,x+58+w,y,11,"#ffffff","left",true)}
+function drawHUD(){ctx.fillStyle="rgba(4,8,24,.92)";ctx.fillRect(0,0,W,56);ctx.strokeStyle="rgba(127,227,255,.35)";ctx.beginPath();ctx.moveTo(0,56);ctx.lineTo(W,56);ctx.stroke();
+ txt("VOIDCARTOGRAPHER",18,20,16,"#ffffff","left",true);txt("The Shattered Atlas",18,40,11,"#8fb8dd");
+ bar(215,19,105,"FUEL",G.fuel,G.maxFuel,G.fuel<22?"#ff5d7a":"#ffb03a");bar(215,41,105,"HULL",G.hull,100,G.hull<30?"#ff5d7a":"#2fbf71");
+ txt("◆ SHARDS "+G.shards+"/5",455,19,15,"#ffe27a","left",true);txt("CHARTED "+charted()+"/12",455,41,12,"#b8ffe0","left",true);
+ txt("DATA "+G.data+"   ALLOYS "+G.alloys+"   ORGANICS "+G.organics,600,19,13,"#cfe6ff","left",true);
+ txt("CREDITS "+G.credits+" cr   SOL "+G.sol+"/60   SCORE "+score(),600,41,12,"#9fc6ee");
+ // right panel
+ ctx.fillStyle="rgba(5,9,26,.94)";ctx.fillRect(PW,56,W-PW,H-56);ctx.strokeStyle="rgba(127,227,255,.35)";ctx.beginPath();ctx.moveTo(PW,56);ctx.lineTo(PW,H);ctx.stroke();
+ const x=PW+18;txt("EXPEDITION",x,82,14,"#ffffff","left",true);
+ txt("◆ Recover 5 Atlas Shards   "+G.shards+"/5",x,108,13,G.shards>=5?"#b8ffe0":"#ffe27a");
+ txt("◎ Chart 12 systems   "+charted()+"/18 charted",x,130,13,charted()>=12?"#b8ffe0":"#cfe6ff");
+ txt("⌂ Return to Haven Prime by Sol 60",x,152,13,"#cfe6ff");
+ txt("Now: "+systems[G.sys].name+" · Sol "+G.sol,x,176,12,"#8fb8dd");
+ ctx.strokeStyle="rgba(127,227,255,.25)";ctx.beginPath();ctx.moveTo(x,194);ctx.lineTo(W-18,194);ctx.stroke();
+ txt("SHIP'S LOG",x,214,13,"#ffffff","left",true);
+ let y=238;for(const e of G.log.slice(0,10)){txt("S"+e.sol,x,y,10,"#6f93b8");wrap(e.t,x+34,y,W-PW-72,12,e.c);y+=27;if(y>H-150)break}
+ // buttons
+ G.buttons=[];const defs=G.view==="chart"?[["JUMP ENTER",tryJump],["SYSTEM M",()=>G.view="system"]]:
+  [["SCAN E",()=>doScan(1.7)],["LAND F",doLand],["CHART M",()=>G.view="chart"],["LASER SPC",doLaser]];
+ defs.forEach((d,i)=>{const bx=x+(i%2)*142,by=H-118+Math.floor(i/2)*46;panel(bx,by,132,38,"rgba(16,34,66,.95)");txt(d[0],bx+66,by+19,13,"#ffffff","center",true);G.buttons.push({x:bx,y:by,w:132,h:38,fn:d[1]})});
+ txt("WASD/drag fly · E scan · F land · M chart",x,H-24,10.5,"#6f93b8");
+ if(G.msgT>0&&G.mode==="play"){panel(150,H-64,660,40,"rgba(6,12,32,.9)");txt(G.msg,480,H-44,14,"#ffffff","center",true)}}
+function wrap(t,x,y,maxw,size,c){ctx.font=size+"px 'Segoe UI',system-ui,sans-serif";const words=t.split(" ");let line="",yy=y;
+ for(const w of words){if(ctx.measureText(line+" "+w).width>maxw&&line){txt(line,x,yy,size,c);line=w;yy+=14}else line=line?line+" "+w:w}
+ txt(line,x,yy,size,c)}
+function overlayTitle(){ctx.fillStyle="rgba(2,4,16,.34)";ctx.fillRect(0,56,PW,H-56);
+ panel(46,112,540,440,"rgba(6,11,32,.84)");
+ txt("VOIDCARTOGRAPHER",86,168,40,"#ffffff","left",true);txt("T H E   S H A T T E R E D   A T L A S",88,202,15,"#ffe27a","left",true);
+ wrap("Five shards of the first star-atlas are scattered across 18 systems. You have one ship, 60 sols, and a tank that never feels big enough.",88,240,500,16,"#d8ecff");
+ const rows=[["◆","Recover all 5 Atlas Shards (gold-ringed relic worlds)"],["◎","Chart at least 12 systems, then return to Haven Prime"],["▲","Fuel is life: harvest ice & gas giants, dock at stations"],["✦","Scan (E), land (F), crack asteroids (Space), trade data"]];
+ rows.forEach((r,i)=>{txt(r[0],92,318+i*38,17,"#7fe3ff","center",true);txt(r[1],118,318+i*38,14.5,"#eaf4ff")});
+ panel(88,478,300,48,"rgba(255,176,58,.95)");txt("▶  LAUNCH EXPEDITION",238,502,17,"#201304","center",true);
+ txt("Enter / tap · WASD or drag to fly · M star chart",88,542-14,12,"#8fb8dd");}
+function overlayEvent(){const e=G.event;ctx.fillStyle="rgba(2,4,16,.62)";ctx.fillRect(0,56,PW,H-56);panel(180,190,600,300,"rgba(8,13,36,.96)");
+ txt(e.t,480,232,24,"#ffe27a","center",true);wrap(e.b,230,282,500,16,"#eaf4ff");
+ panel(220,368,520,42,"rgba(16,40,78,.95)");txt(e.a,480,389,15,"#ffffff","center",true);
+ panel(220,422,520,42,"rgba(16,40,78,.95)");txt(e.b,480,443,15,"#ffffff","center",true)}
+function overlayDock(){ctx.fillStyle="rgba(2,4,16,.55)";ctx.fillRect(0,56,PW,H-56);panel(230,150,500,400,"rgba(8,13,36,.96)");
+ txt("⬢ "+systems[G.sys].name+" STATION",480,192,23,"#7fe3ff","center",true);
+ txt("Credits "+G.credits+" · Data "+G.data+" · Alloys "+G.alloys,480,224,14,"#cfe6ff","center");
+ const rows=["[1] Refuel +45 fuel — 10 cr","[2] Repair hull +45 — 12 cr","[3] Scanner Mk"+(G.scanner+1)+" — 25 data + 20 cr","[4] Engine Mk"+(G.engine+1)+" (cheaper jumps, +tank) — 25 alloys + 20 cr","[5] Sell all survey data — 3 cr each","[Esc] Undock"];
+ rows.forEach((r,i)=>{panel(280,252+i*46,400,38,"rgba(16,40,78,.9)");txt(r,480,271+i*46,14,"#ffffff","center",true)})}
+function overlayEnd(){ctx.fillStyle="rgba(2,4,16,.66)";ctx.fillRect(0,56,PW,H-56);panel(190,130,580,440,"rgba(8,13,36,.96)");
+ txt(G.won?"THE ATLAS IS WHOLE":"EXPEDITION LOST",480,190,34,G.won?"#ffe27a":"#ff9db0","center",true);
+ txt(G.won?"Every lane you charted now sings in gold.":"The void keeps what it catches — this time.",480,228,15,"#cfe6ff","center");
+ const rows=[["Atlas Shards",G.shards+" / 5"],["Systems charted",charted()+" / 18"],["Planets scanned",systems.reduce((a,s)=>a+s.planets.filter(p=>p.scanned).length,0)],["Sols used",G.sol+" / 60"],["Hull remaining",Math.floor(G.hull)+"%"],["FINAL SCORE",score()]];
+ rows.forEach((r,i)=>{txt(r[0],300,282+i*40,16,"#9fc6ee");txt(""+r[1],660,282+i*40,i===5?24:16,i===5?"#ffe27a":"#ffffff","right",true)});
+ panel(330,522-24,300,44,"rgba(255,176,58,.95)");txt("↻  NEW EXPEDITION (R)",480,520,16,"#201304","center",true)}
+function draw(){const sc=Math.min(innerWidth/W,innerHeight/H);ctx.setTransform(DPR,0,0,DPR,0,0);ctx.fillStyle="#02030a";ctx.fillRect(0,0,innerWidth,innerHeight);
+ ctx.translate((innerWidth-W*sc)/2,(innerHeight-H*sc)/2);ctx.scale(sc,sc);
+ if(G.shake>0)ctx.translate(rr(-5,5)*G.shake*3,rr(-5,5)*G.shake*3);
+ if(G.jumpT>0){bg();txt("JUMPING TO "+systems[G.jumpTo].name.toUpperCase()+"…",480,360,30,"#ffffff","center",true);drawShip(480,430,0,1.6)}
+ else if(G.view==="chart")drawChart();else drawSystem();
+ for(const p of G.particles){ctx.globalAlpha=clamp(p.life,0,1);ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill()}ctx.globalAlpha=1;
+ for(const f of G.floaters)txt(f.t,f.x,f.y,14,f.c,"center",true);
+ drawHUD();
+ if(G.mode==="title")overlayTitle();else if(G.event)overlayEvent();else if(G.docked)overlayDock();else if(G.over)overlayEnd();
+ const vg=ctx.createRadialGradient(640,360,420,640,360,860);vg.addColorStop(0,"rgba(0,0,0,0)");vg.addColorStop(1,"rgba(0,0,0,.42)");ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);}
+// ---------- screenshot staging (real rules, deterministic) ----------
+function stage(name){reset();
+ if(name==="start"){G.time=4;systems[0].planets.forEach((p,i)=>p.ang=[-.5,.9,2.4,-2.2][i%4]);
+  G.ship={x:762,y:528,vx:0,vy:0,ang:-.7};for(let i=0;i<16;i++)G.particles.push({x:750+i*5,y:542+i*3+((i%3)-1)*3,vx:0,vy:0,life:1,c:"#7fe3ff",r:2});
+  G.mode="title";return}
+ G.mode="play";
+ if(name==="play"){ // fly a real route: chart neighbours, land on a shard world, mid-scan frame
+  [1,3,4].forEach(i=>{systems[i].visited=true});G.sys=4;G.sel=6;G.sol=14;G.fuel=63;G.hull=86;G.data=38;G.alloys=21;G.credits=74;G.shards=1;
+  const s=systems[4];s.planets.forEach((p,i)=>{p.ang=[2.5,.4,-.7,1.5][i%4];if(i<2&&!p.shard){p.scanned=true;p.harvested=true}});
+  const shard=s.planets[s.planets.length-1];shard.scanned=false;shard.harvested=false;shard.ang=-.7;const pp=planetPos(shard);
+  G.ship={x:pp.x-70,y:pp.y+46,vx:0,vy:0,ang:Math.atan2(-46,70)};
+  G.scanning=shard;G.scanT=.95;G.time=9;
+  log("Charted Threnos — shard signal strong!","#ffe27a");log("Scanned Mirelle II (Ocean): +17 data.","#9fd8ff");log("Mined Cendre I: +16 alloys.","#ffd98a");log("ATLAS SHARD 1/5 recovered on Aurelia.","#ffe27a");
+  burst(pp.x,pp.y,"#ffe27a",30);for(let i=0;i<90;i++){G.time+=1/60;for(const p of G.particles){p.x+=p.vx/60;p.y+=p.vy/60;p.life-=1/60}}
+  say("Shard signal locked — hold E to finish the scan, then F to land.");return}
+ if(name==="chart"){[0,1,2,3,4,5,6,7].forEach(i=>systems[i].visited=true);G.sys=7;G.sel=10;G.view="chart";G.sol=23;G.fuel=58;G.hull=79;G.data=64;G.alloys=33;G.credits=96;G.shards=2;G.time=7;
+  log("Charted Aurelia (8/12).","#b8ffe0");log("ATLAS SHARD 2/5 recovered.","#ffe27a");log("Sold survey data at Pale Meridian: +81 cr.","#b8ffe0");
+  say("Ionara holds the next shard — 2 lanes away via Sable Drift.");return}
+ if(name==="end"){[0,1,2,3,4,5,6,7,9,10,11,13,17].forEach(i=>systems[i].visited=true);
+  systems.forEach(s=>{if(s.visited)s.planets.forEach((p,i)=>{if(i<2){p.scanned=true;p.harvested=true}})});
+  G.sys=0;G.sol=47;G.fuel=34;G.hull=72;G.data=41;G.alloys=28;G.organics=19;G.credits=132;G.shards=5;G.time=6;G.over=true;G.won=true;
+  log("Returned to Haven Prime. The Atlas is whole.","#ffe27a");log("ATLAS SHARD 5/5 recovered on Last Cartographer.","#ffe27a");return}
+}
+const shot=new URLSearchParams(location.search).get('shot');
+reset();if(shot)stage(shot);
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;if(!shot)update(dt);else G.time+=dt*.25;draw();requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>
