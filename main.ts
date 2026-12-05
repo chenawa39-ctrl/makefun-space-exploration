@@ -22,6 +22,45 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// Voidcartographer ships as one self-contained page: the atlas, flight model,
+// station economy and event deck all live inside game/index.html, so the only
+// handoff risk worth catching here is a missing or truncated page, or a
+// screenshot set that lost a frame on the way into the repository.
+const ATLAS_TITLE = 'Voidcartographer — The Shattered Atlas';
+const ATLAS_CHARTED_SYSTEMS = 18;
+const ATLAS_SHARDS_TO_RECOVER = 5;
+const ATLAS_SOL_LIMIT = 60;
+
+function atlasHandoffProblems(rootDir: string): string[] {
+  const problems: string[] = [];
+  const pagePath = join(rootDir, 'game', 'index.html');
+  if (!existsSync(pagePath)) {
+    problems.push('game/index.html is missing, so there is no atlas to hand in');
+  } else if (lstatSync(pagePath).size < 4096) {
+    problems.push('game/index.html is suspiciously small for an 18-system atlas');
+  }
+  const shotsPath = join(rootDir, 'screenshots');
+  const frames = existsSync(shotsPath)
+    ? readdirSync(shotsPath).filter((name) => /\.(?:jpe?g|png)$/i.test(name)).sort()
+    : [];
+  if (frames.length === 0) problems.push('screenshots/ holds no cover frame for the atlas');
+  if (frames.length > 4) problems.push(`screenshots/ holds ${frames.length} frames, over the four-frame cap`);
+  return problems;
+}
+
+function atlasHandoffSummary(rootDir: string): string {
+  const pageBytes = lstatSync(join(rootDir, 'game', 'index.html')).size;
+  const frameCount = readdirSync(join(rootDir, 'screenshots'))
+    .filter((name) => /\.(?:jpe?g|png)$/i.test(name)).length;
+  return `${ATLAS_TITLE}: ${ATLAS_CHARTED_SYSTEMS} systems, ${ATLAS_SHARDS_TO_RECOVER} shards, home by Sol ${ATLAS_SOL_LIMIT}; page ${pageBytes} bytes, ${frameCount} screenshots`;
+}
+
+const atlasProblems = atlasHandoffProblems(here);
+if (atlasProblems.length > 0) {
+  for (const problem of atlasProblems) console.error(`voidcartographer preflight: ${problem}`);
+  process.exit(1);
+}
+
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
@@ -43,6 +82,7 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  console.log(atlasHandoffSummary(here));
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
